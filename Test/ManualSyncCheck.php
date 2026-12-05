@@ -26,7 +26,14 @@ final class FakeBank extends EnableBanking
             $this->queries[] = $data;
             if (empty($data['continuation_key'])) return ['transactions' => [], 'continuation_key' => 'next'];
             $base = ['status'=>'BOOK', 'credit_debit_indicator'=>'DBIT', 'transaction_amount'=>['amount'=>'12.50', 'currency'=>'EUR'], 'booking_date'=>'2026-01-01', 'remittance_information'=>['Ristorante da Mario']];
-            return ['transactions' => [$base + ['entry_reference'=>'a'], $base, array_replace($base, ['entry_reference'=>'credit', 'credit_debit_indicator'=>'CRDT'])]];
+            return ['transactions' => [
+                $base + ['entry_reference'=>'a'],
+                $base,
+                array_replace($base, ['entry_reference'=>'credit', 'credit_debit_indicator'=>'CRDT',
+                    'remittance_information'=>[], 'creditor'=>['name'=>'Account holder'], 'debtor'=>['name'=>'Employer']]),
+                array_replace($base, ['entry_reference'=>'code', 'remittance_information'=>[],
+                    'bank_transaction_code'=>['description'=>'Card payment']]),
+            ]];
         }
         throw new RuntimeException('Unexpected provider request');
     }
@@ -99,9 +106,12 @@ try { $service->complete($context, ['state'=>$bank->state, 'code'=>'authorizatio
 check(!str_contains(DB::table('sync_connections')->first()->session_ciphertext, 'session-secret'), 'session is encrypted');
 $input = ['connection_id'=>1, 'account_uid'=>'account-1', 'account_id'=>1, 'category_id'=>1, 'currency_id'=>2, 'payment_type'=>1, 'date_from'=>'2026-01-01'];
 $first = $service->sync($context,$input); $second = $service->sync($context,$input);
-check($first === ['imported'=>2,'duplicates'=>0,'skipped'=>1,'balance_updated'=>true], 'first sync');
-check($second === ['imported'=>0,'duplicates'=>2,'skipped'=>1,'balance_updated'=>true], 'repeat sync');
-check(array_values($service->imported)[0]['category_id'] === 2, 'Italian restaurant description is classified as restaurants');
+check($first === ['imported'=>3,'duplicates'=>0,'skipped'=>1,'balance_updated'=>true], 'first sync');
+check($second === ['imported'=>0,'duplicates'=>3,'skipped'=>1,'balance_updated'=>true], 'repeat sync');
+[$debit, $credit, $code] = array_values($service->imported);
+check($debit['category_id'] === 2 && $debit['bank_note'] === 'Ristorante da Mario', 'Restaurant description is classified and sent as a bank note');
+check($credit['bank_note'] === 'Employer', 'An incoming transaction uses the debtor as its counterparty');
+check($code['note'] === 'Card payment' && $code['bank_note'] === null, 'A bank transaction code is only used as the display note');
 check((float) DB::table('wallets')->where('id', 1)->value('balance') === 0.17, 'bank balance aligned');
 $bank->balances[0]['reference_date'] = '2020-01-01';
 $bank->balances[0]['balance_amount']['amount'] = '3.50';

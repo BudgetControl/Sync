@@ -175,12 +175,17 @@ class SyncService
                 $booking = $tx['booking_date'] ?? '';
                 if (!$reference || !is_numeric($amount) || (float)$amount == 0 || !$booking || !$account['currency'] || $currency !== $account['currency']) { $skipped++; continue; }
                 $sourceHash = hash('sha256', json_encode(['enablebanking', $account['identification_hash'], (string) $reference]));
-                $note = implode(' ', array_filter($tx['remittance_information'] ?? []));
-                if ($note === '') $note = $tx['creditor']['name'] ?? $tx['debtor']['name'] ?? $tx['bank_transaction_code']['description'] ?? 'Bank transaction';
+                $bankNote = trim(implode(' ', array_filter($tx['remittance_information'] ?? [])));
+                if ($bankNote === '') {
+                    $counterparty = $direction === 'CRDT' ? 'debtor' : 'creditor';
+                    $bankNote = trim((string) ($tx[$counterparty]['name'] ?? ''));
+                }
+                $note = $bankNote !== '' ? $bankNote : ($tx['creditor']['name'] ?? $tx['debtor']['name'] ?? $tx['bank_transaction_code']['description'] ?? 'Bank transaction');
                 $defaultCategory = (int) $input[$direction === 'CRDT' ? 'income_category_id' : 'category_id'];
                 $category = $this->recognizeCategory($context['workspace_id'], $note, $direction, $defaultCategory);
                 $expense = ['source_hash' => $sourceHash, 'date_time' => $booking . ' 12:00:00', 'amount' => ($direction === 'DBIT' ? '-' : '') . ltrim((string)$amount, '-+'),
-                    'note' => mb_substr($note, 0, 255), 'account_id' => (int)$input['account_id'], 'category_id' => $category,
+                    'note' => mb_substr($note, 0, 255), 'bank_note' => $bankNote === '' ? null : mb_substr($bankNote, 0, 255),
+                    'account_id' => (int)$input['account_id'], 'category_id' => $category,
                     'currency_id' => (int)$input['currency_id'], 'payment_type' => (int)$input['payment_type']];
                 $result = $this->importExpense($context['workspace_id'], $expense);
                 if ($result === 'created') $imported++; else $duplicates++;
