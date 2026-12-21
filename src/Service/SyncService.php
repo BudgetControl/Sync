@@ -135,6 +135,7 @@ class SyncService
             }
         }
         DB::connection()->transaction(function () use ($context, $input, $connection, $account, $from) {
+        $this->prepareWalletBalanceMode((int) $context['workspace_id'], (int) $connection->id, $account['uid'], (int) $input['account_id']);
         $other = DB::table('sync_account_settings')->where('workspace_id', $context['workspace_id'])
             ->where('account_id', $input['account_id'])
             ->where(function ($q) use ($connection, $account) {
@@ -219,6 +220,36 @@ class SyncService
 
         $type = $direction === 'CRDT' ? 'incoming' : 'expenses';
         return ($this->categoryClassifier ??= new CategoryClassifier())->classify($note, $type) ?? $fallback;
+    }
+
+    private function prepareWalletBalanceMode(int $workspaceId, int $connectionId, string $accountUid, int $walletId): void
+    {
+        // Allows Sync to be deployed before the new schema during a rolling release.
+        if (!DB::schema()->hasColumn('wallets', 'opening_balance')) return;
+        $previous = DB::table('sync_account_settings')->where('workspace_id', $workspaceId)
+            ->where('connection_id', $connectionId)->where('account_uid', $accountUid)->lockForUpdate()->first();
+        DB::table('wallets')->where('workspace_id', $workspaceId)
+            ->whereIn('id', array_filter([$walletId, $previous->account_id ?? null]))->orderBy('id')->lockForUpdate()->get();
+
+        $linked = DB::table('sync_account_settings')->where('workspace_id', $workspaceId)->where('account_id', $walletId)->exists();
+        if (!$linked) {
+            // Until the first bank snapshot arrives, retain the last calculated manual balance.
+            $balance = DB::table('aggregated_balances')->where('id', $walletId)->where('workspace_id', $workspaceId)->value('balance');
+            DB::table('wallets')->where('id', $walletId)->where('workspace_id', $workspaceId)->update(['balance' => $balance]);
+        }
+
+        if ($previous && (int) $previous->account_id !== $walletId
+            && !DB::table('sync_account_settings')->where('workspace_id', $workspaceId)
+                ->where('account_id', $previous->account_id)->where('id', '!=', $previous->id)->exists()) {
+            // Reassigning a bank account makes the old wallet manual again. Its last
+            // bank snapshot becomes the reference, without losing partial import history.
+            DB::update("UPDATE wallets SET opening_balance = balance - (
+                SELECT COALESCE(SUM(CAST(e.amount AS DECIMAL(20,2))), 0) FROM entries e
+                WHERE e.account_id = wallets.id AND e.workspace_id = wallets.workspace_id
+                AND e.confirmed = true AND e.planned = false AND e.deleted_at IS NULL
+                AND e.type IN ('incoming', 'expenses', 'transfer', 'debit'))
+                WHERE id = ? AND workspace_id = ?", [$previous->account_id, $workspaceId]);
+        }
     }
 
     private function alignBalance(array $context, array $account, int $walletId): bool
