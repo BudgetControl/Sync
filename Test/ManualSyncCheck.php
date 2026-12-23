@@ -26,7 +26,14 @@ final class FakeBank extends EnableBanking
             $this->queries[] = $data;
             if (empty($data['continuation_key'])) return ['transactions' => [], 'continuation_key' => 'next'];
             $base = ['status'=>'BOOK', 'credit_debit_indicator'=>'DBIT', 'transaction_amount'=>['amount'=>'12.50', 'currency'=>'EUR'], 'booking_date'=>'2026-01-01', 'remittance_information'=>['Ristorante da Mario']];
-            return ['transactions' => [$base + ['entry_reference'=>'a'], $base, array_replace($base, ['entry_reference'=>'credit', 'credit_debit_indicator'=>'CRDT'])]];
+            return ['transactions' => [
+                $base + ['entry_reference'=>'a'],
+                $base,
+                array_replace($base, ['entry_reference'=>'credit', 'credit_debit_indicator'=>'CRDT',
+                    'remittance_information'=>[], 'creditor'=>['name'=>'Account holder'], 'debtor'=>['name'=>'Employer']]),
+                array_replace($base, ['entry_reference'=>'code', 'remittance_information'=>[],
+                    'bank_transaction_code'=>['description'=>'Card payment']]),
+            ]];
         }
         throw new RuntimeException('Unexpected provider request');
     }

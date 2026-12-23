@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "f67bc7bdb50f3c57f582a7251a207e91",
+    "content-hash": "56cbeb546124370d29707a77d7617823",
     "packages": [
         {
             "name": "bref/bref",
@@ -183,16 +183,16 @@
         },
         {
             "name": "budgetcontrol/schema-registry-service",
-            "version": "v1.5.6",
+            "version": "v1.6.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/BudgetControl/Schema-Registry-Service.git",
-                "reference": "eef257e567fba64907298cc2ddd087cd135b49f3"
+                "reference": "039d81642b021e0d6c373a3afc79ab2aff61bf79"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/BudgetControl/Schema-Registry-Service/zipball/eef257e567fba64907298cc2ddd087cd135b49f3",
-                "reference": "eef257e567fba64907298cc2ddd087cd135b49f3",
+                "url": "https://api.github.com/repos/BudgetControl/Schema-Registry-Service/zipball/039d81642b021e0d6c373a3afc79ab2aff61bf79",
+                "reference": "039d81642b021e0d6c373a3afc79ab2aff61bf79",
                 "shasum": ""
             },
             "require": {
@@ -212,10 +212,10 @@
             ],
             "description": "An API Schema Registry is a centralized service that manages and distributes database schema definitions",
             "support": {
-                "source": "https://github.com/BudgetControl/Schema-Registry-Service/tree/v1.5.6",
+                "source": "https://github.com/BudgetControl/Schema-Registry-Service/tree/v1.6.1",
                 "issues": "https://github.com/BudgetControl/Schema-Registry-Service/issues"
             },
-            "time": "2026-11-17T09:05:51+00:00"
+            "time": "2026-12-04T14:48:47+00:00"
         },
         {
             "name": "byjg/anydataset",

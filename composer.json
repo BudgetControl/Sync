@@ -43,7 +43,7 @@
         "illuminate/filesystem": "^11.0",
         "nesbot/carbon": "^3.2",
         "logtail/monolog-logtail": "^3.1",
-        "budgetcontrol/schema-registry-service": "^1.5.1",
+        "budgetcontrol/schema-registry-service": "^1.6.1",
         "budgetcontrol/library": "v1.0.1",
         "bref/bref": "~2.4.1",
         "byjg/text-classifier": "^6.0",
