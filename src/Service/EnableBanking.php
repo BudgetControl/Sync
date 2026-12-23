@@ -3,6 +3,16 @@ namespace Budgetcontrol\Sync\Service;
 
 class EnableBanking
 {
+    // Only session errors mean that the user must reconnect. Other 401/403 responses can come
+    // from the application credentials and must not mark every wallet as out of sync.
+    private const SESSION_ERRORS = ['CLOSED_SESSION', 'EXPIRED_SESSION', 'REVOKED_SESSION', 'SESSION_DOES_NOT_EXIST', 'WRONG_SESSION_STATUS'];
+
+    public static function isSessionError(string $body): bool
+    {
+        $error = json_decode($body, true);
+        return is_array($error) && in_array($error['error'] ?? null, self::SESSION_ERRORS, true);
+    }
+
     private static function base64url(string $value): string
     {
         return rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
@@ -35,6 +45,7 @@ class EnableBanking
         $result = curl_exec($curl);
         $status = curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
         curl_close($curl);
+        if (is_string($result) && $status >= 400 && self::isSessionError($result)) throw new BankOutOfSyncException();
         if ($result === false || $status < 200 || $status >= 300) {
             throw new \RuntimeException(in_array($status, [401, 403, 404], true) ? 'Bank connection unavailable or expired; reconnect and try again' : 'Bank service unavailable; try again later', 503);
         }

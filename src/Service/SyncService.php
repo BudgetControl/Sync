@@ -8,6 +8,7 @@ class SyncService
     private EnableBanking $bank;
     private array $categoryKeywords = [];
     private ?CategoryClassifier $categoryClassifier = null;
+    private ?bool $tracksOutOfSync = null;
     public function __construct(?EnableBanking $bank = null) { $this->bank = $bank ?? new EnableBanking(); }
 
     private function encryptionKey(): string
@@ -73,23 +74,87 @@ class SyncService
                 'name' => $account['name'] ?? $account['product'] ?? 'Account', 'currency' => $account['currency'] ?? ''];
         }
         if (!$accounts) throw new \RuntimeException('Bank accounts lack a stable identifier', 503);
-        DB::table('sync_connections')->insert(['user_uuid' => $context['user_uuid'], 'workspace_id' => $context['workspace_id'],
-            'session_ciphertext' => $this->encrypt($session['session_id']), 'accounts_json' => json_encode($accounts),
-            'valid_until' => empty($session['access']['valid_until']) ? null : gmdate('Y-m-d H:i:s', strtotime($session['access']['valid_until'])),
-            'created_at' => gmdate('Y-m-d H:i:s')]);
-        return ['connected' => true];
+        $relinked = DB::connection()->transaction(function () use ($context, $session, $accounts) {
+            $connectionId = (int) DB::table('sync_connections')->insertGetId(['user_uuid' => $context['user_uuid'], 'workspace_id' => $context['workspace_id'],
+                'session_ciphertext' => $this->encrypt($session['session_id']), 'accounts_json' => json_encode($accounts),
+                'valid_until' => empty($session['access']['valid_until']) ? null : gmdate('Y-m-d H:i:s', strtotime($session['access']['valid_until'])),
+                'created_at' => gmdate('Y-m-d H:i:s')]);
+            $relinked = $this->relinkWallets($context, $connectionId, $accounts);
+            $this->removeReplacedConnections($context, $connectionId, $accounts);
+            return $relinked;
+        });
+        return ['connected' => true, 'relinked_wallets' => $relinked];
+    }
+
+    /** Allows Sync to be deployed before the new schema during a rolling release. */
+    private function tracksOutOfSync(): bool
+    {
+        return $this->tracksOutOfSync ??= DB::schema()->hasColumn('sync_connections', 'out_of_sync_at');
+    }
+
+    private function isOutOfSync(object $connection): bool
+    {
+        return !empty($connection->out_of_sync_at)
+            || ($connection->valid_until && strtotime($connection->valid_until . ' UTC') <= time());
+    }
+
+    private function previousConnections(array $context, int $connectionId): \Illuminate\Support\Collection
+    {
+        return DB::table('sync_connections')->where('user_uuid', $context['user_uuid'])
+            ->where('workspace_id', $context['workspace_id'])->where('id', '<', $connectionId)->orderByDesc('id')->get();
+    }
+
+    /** Moves the wallets of a renewed consent to the new connection, keeping their settings. */
+    private function relinkWallets(array $context, int $connectionId, array $accounts): int
+    {
+        $available = array_column($accounts, null, 'identification_hash');
+        $relinked = 0;
+        foreach ($this->previousConnections($context, $connectionId) as $previous) {
+            foreach (json_decode($previous->accounts_json, true) ?: [] as $old) {
+                $account = $available[$old['identification_hash'] ?? ''] ?? null;
+                if (!$account || $account['currency'] !== $old['currency']) continue;
+                $values = ['connection_id' => $connectionId, 'account_uid' => $account['uid'], 'updated_at' => gmdate('Y-m-d H:i:s')];
+                if ($this->tracksOutOfSync()) $values += ['out_of_sync_mail_sent_at' => null, 'out_of_sync_push_sent_at' => null];
+                $updated = DB::table('sync_account_settings')->where('connection_id', $previous->id)
+                    ->where('account_uid', $old['uid'])->update($values);
+                // A bank account feeds one wallet only: the most recent link wins.
+                if ($updated) { unset($available[$old['identification_hash']]); $relinked++; }
+            }
+        }
+        return $relinked;
+    }
+
+    /** Deletes older connections to the same accounts, unless a wallet still depends on them. */
+    private function removeReplacedConnections(array $context, int $connectionId, array $accounts): void
+    {
+        $hashes = array_column($accounts, 'identification_hash');
+        foreach ($this->previousConnections($context, $connectionId) as $previous) {
+            $old = array_column(json_decode($previous->accounts_json, true) ?: [], 'identification_hash');
+            if (!array_intersect($old, $hashes)) continue;
+            // A valid consent that also covers other accounts is still useful.
+            if (array_diff($old, $hashes) && !$this->isOutOfSync($previous)) continue;
+            if (DB::table('sync_account_settings')->where('connection_id', $previous->id)->exists()) continue;
+            DB::table('sync_connections')->where('id', $previous->id)->delete();
+        }
     }
 
     public function connections(array $context): array
     {
         $connections = DB::table('sync_connections')->where('user_uuid', $context['user_uuid'])->where('workspace_id', $context['workspace_id'])->orderBy('id', 'desc')->get();
-        $walletIds = DB::table('sync_account_settings')->where('user_uuid', $context['user_uuid'])
-            ->where('workspace_id', $context['workspace_id'])->distinct()->pluck('account_id')->map(fn($id) => (int) $id)->all();
-        return ['wallet_ids' => $walletIds, 'connections' => $connections->map(function ($connection) {
+        [$expired, $active] = $connections->partition(fn($connection) => $this->isOutOfSync($connection));
+        $settings = DB::table('sync_account_settings')->where('user_uuid', $context['user_uuid'])
+            ->where('workspace_id', $context['workspace_id'])->get(['connection_id', 'account_id']);
+        $linkedTo = fn($group) => $settings->whereIn('connection_id', $group->pluck('id')->all())
+            ->pluck('account_id')->map(fn($id) => (int) $id)->unique()->values()->all();
+        $outOfSync = DB::table('wallets')->where('workspace_id', $context['workspace_id'])->whereIn('id', $linkedTo($expired))
+            ->whereNull('deleted_at')->where('archived', false)->orderBy('name')->get(['id', 'name']);
+        return ['wallet_ids' => $linkedTo($active),
+            'out_of_sync_wallets' => $outOfSync->map(fn($wallet) => ['id' => (int) $wallet->id, 'name' => $wallet->name])->all(),
+            'connections' => $active->map(function ($connection) {
             $accounts = json_decode($connection->accounts_json, true) ?: [];
             return ['id' => $connection->id, 'valid_until' => $connection->valid_until,
                 'accounts' => array_map(fn($a) => ['uid' => $a['uid'], 'name' => $a['name'], 'currency' => $a['currency']], $accounts)];
-        })->all()];
+        })->values()->all()];
     }
 
     public function sync(array $context, array $input): array
@@ -109,17 +174,32 @@ class SyncService
             if (!$locked) throw new \RuntimeException('A synchronization is already running for this wallet', 409);
         }
         try {
-            return $this->syncAccount($context, $input);
+            $result = $this->syncAccount($context, $input);
+            $this->markInSync($context, (int) $input['connection_id'], $walletId);
+            return $result;
+        } catch (BankOutOfSyncException $e) {
+            if ($this->tracksOutOfSync()) DB::table('sync_connections')->where('id', $input['connection_id'])
+                ->where('user_uuid', $context['user_uuid'])->where('workspace_id', $context['workspace_id'])
+                ->whereNull('out_of_sync_at')->update(['out_of_sync_at' => gmdate('Y-m-d H:i:s')]);
+            throw $e;
         } finally {
             if ($locked) DB::selectOne('SELECT pg_advisory_unlock(193687, ?)', [$walletId]);
         }
+    }
+
+    private function markInSync(array $context, int $connectionId, int $walletId): void
+    {
+        if (!$this->tracksOutOfSync()) return;
+        DB::table('sync_connections')->where('id', $connectionId)->whereNotNull('out_of_sync_at')->update(['out_of_sync_at' => null]);
+        DB::table('sync_account_settings')->where('workspace_id', $context['workspace_id'])->where('account_id', $walletId)
+            ->update(['out_of_sync_mail_sent_at' => null, 'out_of_sync_push_sent_at' => null]);
     }
 
     private function syncAccount(array $context, array $input): array
     {
         $connection = DB::table('sync_connections')->where('user_uuid', $context['user_uuid'])->where('workspace_id', $context['workspace_id'])->where('id', $input['connection_id'] ?? 0)->first();
         if (!$connection) throw new \InvalidArgumentException('Connection not found', 404);
-        if ($connection->valid_until && strtotime($connection->valid_until . ' UTC') <= time()) throw new \RuntimeException('Bank consent expired; reconnect', 409);
+        if ($connection->valid_until && strtotime($connection->valid_until . ' UTC') <= time()) throw new BankOutOfSyncException();
         $accounts = json_decode($connection->accounts_json, true) ?: [];
         $account = null;
         foreach ($accounts as $candidate) if ($candidate['uid'] === ($input['account_uid'] ?? null)) $account = $candidate;
@@ -140,7 +220,7 @@ class SyncService
                 throw new \InvalidArgumentException('Select a valid category', 422);
             }
         }
-        DB::connection()->transaction(function () use ($context, $input, $connection, $account, $from) {
+        DB::connection()->transaction(function () use ($context, $input, $connection, $account, $accounts, $from) {
         $this->prepareWalletBalanceMode((int) $context['workspace_id'], (int) $connection->id, $account['uid'], (int) $input['account_id']);
         $other = DB::table('sync_account_settings')->where('workspace_id', $context['workspace_id'])
             ->where('account_id', $input['account_id'])
@@ -166,6 +246,7 @@ class SyncService
              'income_category_id' => (int) $input['income_category_id'], 'currency_id' => (int) $input['currency_id'],
              'payment_type' => (int) $input['payment_type'], 'date_from' => $from, 'updated_at' => gmdate('Y-m-d H:i:s')]
         );
+        $this->removeReplacedConnections($context, (int) $connection->id, $accounts);
         });
         $params = ['date_from' => $from, 'transaction_status' => 'BOOK'];
         $key = null; $seenKeys = []; $imported = 0; $duplicates = 0; $skipped = 0;
@@ -303,7 +384,7 @@ class SyncService
 
     public function runScheduled(): array
     {
-        $results = ['processed' => 0, 'failed' => 0, 'workspace_ids' => []];
+        $results = ['processed' => 0, 'failed' => 0, 'out_of_sync' => 0, 'workspace_ids' => []];
         foreach (DB::table('sync_account_settings')->orderBy('id')->get() as $setting) {
             $results['workspace_ids'][(int) $setting->workspace_id] = (int) $setting->workspace_id;
             try {
@@ -313,6 +394,9 @@ class SyncService
                     $results['failed']++;
                     error_log('Scheduled sync could not align balance for setting ' . (int) $setting->id);
                 }
+            } catch (BankOutOfSyncException $e) {
+                // Waiting for the user to reconnect is not a job failure; CommandJobs notifies them.
+                $results['out_of_sync']++;
             } catch (\Throwable $e) {
                 $results['failed']++;
                 error_log('Scheduled sync failed for setting ' . (int) $setting->id . ': ' . get_class($e));
