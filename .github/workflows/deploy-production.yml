@@ -35,7 +35,7 @@ jobs:
           server: ${{ secrets.SFTP_HOST }}
           port: ${{ secrets.SFTP_PORT }}
           ssh_private_key: ${{ secrets.SSH_PRIVATE_KEY }}
-          password: ${{ secrets.SFTP_PASSWORD }}
+          password: ${{ secrets.SFTP_PASSWORD || secrets.SFTP_PASSWOR }}
           local_path: './deploy-package/*'
           remote_path: ${{ secrets.SFTP_PATH }}
           sftpArgs: '-o ConnectTimeout=5'
@@ -46,6 +46,6 @@ jobs:
           host: ${{ secrets.SFTP_HOST }}
           username: ${{ secrets.SFTP_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          password: ${{ secrets.SFTP_PASSWORD }}
+          password: ${{ secrets.SFTP_PASSWORD || secrets.SFTP_PASSWOR }}
           port: ${{ secrets.SFTP_PORT }}
           script: docker exec budgetcontrol-ms-sync composer install --no-dev --no-interaction --optimize-autoloader
