@@ -4,6 +4,15 @@ Prototype for manual, read-only Enable Banking expense synchronization. The Gate
 
 ## Setup
 
+When deploying calculated manual wallet balances, install Schema Registry
+migration `20261221000000_calculate_manual_wallet_balances` first. Linked wallets
+continue to use the provider snapshot in `wallets.balance`. Sync locks affected
+wallets when changing a link: a newly linked wallet keeps its last calculated
+manual balance until a fresh snapshot is available, and a wallet losing its link
+keeps its last bank snapshot as its manual reference. These changes do not alter
+provider balance selection or duplicate detection. The handoff is skipped on the
+old schema to allow Sync to be deployed during the transition.
+
 1. Install PHP 8.3–8.5, Composer dependencies, the cURL and OpenSSL extensions, and configure the shared PostgreSQL database. Copy `.env.example` to `.env`.
 2. Register an Enable Banking application for personal use, whitelist the bank accounts as required by the provider, and register the HTTPS callback `https://<app-host>/app/settings/open-banking`. Configure its application ID and mount its private key outside the repository. Set `ENABLE_BANKING_REDIRECT_URL` to exactly the registered URL.
 3. Generate a random 32-byte key, encode it with base64 and set `SYNC_ENCRYPTION_KEY`. Keep it stable and secret. Set `SECRET_KEY` to the Gateway `API_SECRET`. Set `ENTRY_API_BASE_URL` and an independent `ENTRY_SYNC_SECRET`; configure the same value as `SYNC_API_SECRET` in Entries. Keep Sync and Entries on an internal network.
