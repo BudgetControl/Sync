@@ -101,6 +101,10 @@ $input = ['connection_id'=>1, 'account_uid'=>'account-1', 'account_id'=>1, 'cate
 $first = $service->sync($context,$input); $second = $service->sync($context,$input);
 check($first === ['imported'=>2,'duplicates'=>0,'skipped'=>1,'balance_updated'=>true], 'first sync');
 check($second === ['imported'=>0,'duplicates'=>2,'skipped'=>1,'balance_updated'=>true], 'repeat sync');
+$walletSync = $service->sync($context, ['account_id'=>1]);
+check($walletSync === ['imported'=>0,'duplicates'=>2,'skipped'=>1,'balance_updated'=>true], 'sync wallet using saved settings');
+try { $service->sync(['user_uuid'=>'someone-else','workspace_id'=>7], ['account_id'=>1]); throw new RuntimeException('cross-user wallet sync accepted'); } catch (InvalidArgumentException $e) {}
+try { $service->sync(['user_uuid'=>'user-1','workspace_id'=>8], ['account_id'=>1]); throw new RuntimeException('cross-workspace wallet sync accepted'); } catch (InvalidArgumentException $e) {}
 check(array_values($service->imported)[0]['category_id'] === 2, 'Italian restaurant description is classified as restaurants');
 check((float) DB::table('wallets')->where('id', 1)->value('balance') === 0.17, 'bank balance aligned');
 $bank->balances[0]['reference_date'] = '2020-01-01';

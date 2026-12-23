@@ -96,6 +96,12 @@ class SyncService
     {
         $walletId = filter_var($input['account_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         if ($walletId === false) throw new \InvalidArgumentException('Select a wallet', 422);
+        if (!isset($input['connection_id'])) {
+            $setting = DB::table('sync_account_settings')->where('user_uuid', $context['user_uuid'])
+                ->where('workspace_id', $context['workspace_id'])->where('account_id', $walletId)->first();
+            if (!$setting) throw new \InvalidArgumentException('Wallet synchronization is not configured', 404);
+            $input = (array) $setting;
+        }
         $locked = false;
         if (DB::connection()->getDriverName() === 'pgsql') {
             $value = DB::selectOne('SELECT pg_try_advisory_lock(193687, ?) AS locked', [$walletId])->locked;
