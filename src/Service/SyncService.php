@@ -266,6 +266,11 @@ class SyncService
     private function alignBalance(array $context, array $account, int $walletId): bool
     {
         $result = $this->bank->request('GET', '/accounts/' . rawurlencode($account['uid']) . '/balances');
+        // A booked balance's reference_date is the last booking date, not the snapshot
+        // time: it legitimately lags behind today (weekends, holidays, no recent activity).
+        // The bank value is authoritative, so accept recent snapshots and let them overwrite
+        // the wallet even when different; only clearly old snapshots are rejected as stale.
+        $oldestAccepted = gmdate('Y-m-d', time() - 7 * 86400);
         $selected = null;
         foreach (['ITBD', 'CLBD', 'ITAV', 'CLAV'] as $type) {
             foreach ($result['balances'] ?? [] as $balance) {
@@ -273,7 +278,7 @@ class SyncService
                 $currency = $balance['balance_amount']['currency'] ?? '';
                 if (($balance['balance_type'] ?? '') === $type && $currency === $account['currency']
                     && is_string($amount) && preg_match('/^-?\d+(?:\.\d{1,2})?$/', $amount)
-                    && (empty($balance['reference_date']) || $balance['reference_date'] >= gmdate('Y-m-d'))) {
+                    && (empty($balance['reference_date']) || $balance['reference_date'] >= $oldestAccepted)) {
                     $selected = $amount;
                     break 2;
                 }
